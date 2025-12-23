@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Queue Dashboard</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; }
+    h1 { margin-bottom: 4px; }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .card { border: 1px solid #ccc; padding: 12px; border-radius: 6px; min-width: 220px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+    th, td { padding: 6px 8px; border: 1px solid #eee; }
+    th { background: #f6f6f6; }
+    input, button { padding: 6px 8px; }
+    code { background: #f7f7f7; padding: 2px 4px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Distributed Task Queue (Prototype)</h1>
+  <p>Provide a tenant id to submit jobs and monitor status.</p>
+
+  <div class="card">
+    <label>Tenant ID: <input id="tenant" value="demo-tenant" /></label>
+    <button id="saveTenant">Use Tenant</button>
+  </div>
+
+  <div class="row" style="margin-top:12px;">
+    <div class="card">
+      <h3>Submit Job</h3>
+      <textarea id="payload" rows="6" cols="40">{ "action": "sleep", "durationMs": 2000 }</textarea><br/>
+      <button id="submit">Submit</button>
+      <div id="submitResult"></div>
+    </div>
+    <div class="card">
+      <h3>Metrics</h3>
+      <pre id="metrics">loading...</pre>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px;">
+    <h3>Jobs</h3>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Status</th><th>Attempts</th><th>Updated</th></tr>
+      </thead>
+      <tbody id="jobs"></tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-top:12px;">
+    <h3>Dead Letter Queue</h3>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Attempts</th><th>Last Error</th><th>Updated</th></tr>
+      </thead>
+      <tbody id="dlq"></tbody>
+    </table>
+  </div>
+
+  <script>
+    let tenantId = localStorage.getItem('tenantId') || 'demo-tenant';
+    document.getElementById('tenant').value = tenantId;
+
+    document.getElementById('saveTenant').onclick = () => {
+      tenantId = document.getElementById('tenant').value || 'demo-tenant';
+      localStorage.setItem('tenantId', tenantId);
+    };
+
+    async function fetchJSON(url, options = {}) {
+      const resp = await fetch(url, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {}),
+          'x-tenant-id': tenantId,
+        },
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || resp.statusText);
+      }
+      return resp.json();
+    }
+
+    document.getElementById('submit').onclick = async () => {
+      try {
+        const body = JSON.parse(document.getElementById('payload').value);
+        const res = await fetchJSON('/api/jobs', {
+          method: 'POST',
+          body: JSON.stringify({ payload: body })
+        });
+        document.getElementById('submitResult').innerText = `Queued job ${res.id}`;
+        refreshJobs();
+      } catch (err) {
+        document.getElementById('submitResult').innerText = `Error: ${err.message}`;
+      }
+    };
+
+    async function refreshJobs() {
+      try {
+        const jobs = await fetchJSON('/api/jobs');
+        const rows = jobs.map(j => {
+          const updated = new Date(j.updated_at).toLocaleTimeString();
+          return `<tr><td>${j.id.slice(0,8)}</td><td>${j.status}</td><td>${j.attempts}/${j.max_attempts}</td><td>${updated}</td></tr>`;
+        }).join('');
+        document.getElementById('jobs').innerHTML = rows;
+      } catch (err) {
+        document.getElementById('jobs').innerHTML = `<tr><td colspan="4">Error: ${err.message}</td></tr>`;
+      }
+    }
+
+    async function refreshDlq() {
+      try {
+        const jobs = await fetchJSON('/api/dlq');
+        const rows = jobs.map(j => {
+          const updated = new Date(j.updated_at).toLocaleTimeString();
+          return `<tr><td>${j.id.slice(0,8)}</td><td>${j.attempts}/${j.max_attempts}</td><td>${j.last_error || ''}</td><td>${updated}</td></tr>`;
+        }).join('');
+        document.getElementById('dlq').innerHTML = rows;
+      } catch (err) {
+        document.getElementById('dlq').innerHTML = `<tr><td colspan="4">Error: ${err.message}</td></tr>`;
+      }
+    }
+
+    async function refreshMetrics() {
+      const data = await fetch('/api/metrics').then(r => r.json());
+      document.getElementById('metrics').innerText = JSON.stringify(data, null, 2);
+    }
+
+    setInterval(() => {
+      refreshJobs();
+      refreshDlq();
+      refreshMetrics();
+    }, 3000);
+
+    refreshJobs();
+    refreshDlq();
+    refreshMetrics();
+  </script>
+</body>
+</html>
+
